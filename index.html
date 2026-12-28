@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TempCtrl · 温控台</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <main>
+    <header>
+      <h1><svg viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" rx="12" fill="#087968"/><path d="M7 23h6l5-13 5 20 4-12 2 5h4" fill="none" stroke="white" stroke-width="3" stroke-linejoin="round"/></svg>TempCtrl</h1>
+      <span id="connection">未连接</span>
+      <button id="connectApp">连接应用</button>
+      <button id="disconnect" class="quiet" hidden>断开连接</button>
+    </header>
+    <nav aria-label="功能">
+      <button data-tab="monitor" aria-pressed="true">实时监控</button>
+      <button data-tab="settings" aria-pressed="false">参数设置</button>
+      <button data-tab="update" aria-pressed="false">固件升级</button>
+    </nav>
+    <p id="message" role="status">请使用 Chrome 或 Edge，在 localhost 或 HTTPS 页面连接 WebUSB 设备。</p>
+    <div id="monitor">
+      <div class="overview">
+        <section class="hero">
+          <div class="row">实时最高温度 <span id="state">等待连接</span></div>
+          <div class="reading"><strong id="maximum">--</strong> °C</div>
+          <div>设定温度 <b id="setpoint">--</b> °C <span id="dirty"></span></div>
+        </section>
+        <section class="electric">
+          <div>供电电压 <small id="source"></small><b id="voltage">-- V</b></div>
+          <div>可用功率<b id="available">-- W</b></div>
+          <div>输出电流<b id="current">-- A</b></div>
+          <div>输出功率<b id="output">-- W</b></div>
+          <div class="full"><div class="row">NMOS 占空比 <span id="duty">--</span></div>
+            <progress id="meter" value="0" max="100" aria-label="NMOS 占空比"></progress></div>
+        </section>
+      </div>
+      <section>
+        <div class="row"><h2>探头温度</h2><small>最近 60 秒 · °C</small></div>
+        <div class="sensors">
+          <div>NTC 1 <b id="sensor1">--</b></div>
+          <div>NTC 2 <b id="sensor2">--</b></div>
+          <div>NTC 3 <b id="sensor3">--</b></div>
+        </div>
+        <canvas id="chart" aria-label="最近一分钟三路温度曲线"></canvas>
+        <div class="row"><small id="peak">峰值电流 -- A</small><small id="high">PMOS --</small></div>
+      </section>
+      <p class="note">仅监控，不远程启动。请在设备上单击旋钮开关加热，断开网页不会停止温控。</p>
+    </div>
+    <section id="settings" hidden>
+      <div class="row"><h2>温控参数</h2><button id="readConfig" class="quiet" disabled>重新读取</button></div>
+      <p>请先关闭加热再保存。所有启用探头中的最高温度用于闭环控制。</p>
+      <form id="config">
+        <fieldset id="fields" disabled>
+          <label>设定温度 · °C<input id="targetTemp" type="number" min="25" max="75" required></label>
+          <label>PD 功率须大于 · W<input id="minW" type="number" min="1" max="100" required></label>
+          <label>缓起占空比 · %<input id="startPct" type="number" min="1" max="99" required></label>
+          <label>缓起时长 · ms<input id="startMs" type="number" min="10" max="2000" step="10" required></label>
+          <div class="full checks">
+            <label><input type="checkbox" checked disabled> NTC 1 · 必选</label>
+            <label><input id="ntc2" type="checkbox"> NTC 2</label>
+            <label><input id="ntc3" type="checkbox"> NTC 3</label>
+          </div>
+          <div class="full actions"><button>保存到设备</button><button id="defaults" type="button" class="quiet">恢复出厂参数</button></div>
+        </fieldset>
+      </form>
+    </section>
+    <div id="update" hidden>
+      <section>
+        <h2>01 &nbsp; 进入升级模式</h2>
+        <p>切换时将关闭加热。首次使用需分别授权应用和 Bootloader。旧版应用或恢复模式可按住编码器复位，再松开并直接连接 Bootloader。</p>
+        <div class="actions">
+          <button id="enterBoot" disabled>进入 Bootloader</button>
+          <button id="connectBoot" class="quiet">连接 Bootloader</button>
+        </div>
+        <pre id="deviceInfo"></pre>
+      </section>
+      <section>
+        <h2>02 &nbsp; 写入应用固件</h2>
+        <p>请选择应用 BIN，不要选择出厂合并镜像。升级时请勿断开电源。</p>
+        <input id="firmware" type="file" aria-label="应用 BIN" accept=".bin,application/octet-stream">
+        <div class="actions">
+          <button id="upgrade" disabled>开始升级</button>
+          <button id="confirmApp" class="quiet" disabled>选择应用并确认版本</button>
+        </div>
+        <div class="row"><progress id="progress" max="100" value="0"></progress><b id="progressText">0%</b></div>
+        <pre id="log"></pre>
+      </section>
+    </div>
+    <footer><span>WebUSB · TCM1</span><span id="identity"></span></footer>
+  </main>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
