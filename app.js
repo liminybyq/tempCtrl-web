@@ -1,6 +1,6 @@
 import {
   Command, VERSION, WRITE_DATA_MAX, checkApplication, inspectImage, crc32,
-  makeFrame, parseFrame, u32Payload, encodeSettings, decodeSettings, decodeStatus,
+  makeFrame, parseFrame, u32Payload, encodeSettings, decodeSettings, encodeScreen, decodeScreen, decodeStatus,
 } from "./protocol.js";
 import { clearMonitor, showStatus } from "./monitor.js";
 
@@ -9,8 +9,9 @@ const $ = id => document.getElementById(id);
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const uidText = uid => Array.from(uid, b => b.toString(16).padStart(2, "0")).join("").toUpperCase();
 const fields = ["targetTemp", "minW", "startPct", "startMs"].map($);
+const screenFields = ["idleSeconds", "activePct", "idlePct"].map($);
 let device, app, target, expectedUid, pending;
-let busy = false, polling, settingsReady = false;
+let busy = false, polling, settingsReady = false, screenReady = false;
 let sequence = crypto.getRandomValues(new Uint16Array(1))[0];
 
 function message(text, error = false) {
@@ -35,6 +36,11 @@ function controls() {
   $("disconnect").disabled = busy;
   $("readConfig").disabled = busy || !app;
   $("fields").disabled = busy || !app || !settingsReady;
+  const hasScreen = app?.version >= 6;
+  $("readScreen").disabled = busy || !hasScreen;
+  $("screenFields").disabled = busy || !hasScreen || !screenReady;
+  $("screenVersion").textContent = hasScreen ? "请关闭加热后单独保存，不改变温控参数。" :
+    "小屏背光设置需要 APP V6 或更高版本。";
   $("enterBoot").disabled = busy || !app;
   $("connectBoot").disabled = busy || Boolean(device) || Boolean(pending);
   $("upgrade").disabled = busy || !target;
@@ -45,9 +51,11 @@ function controls() {
 
 function forgetDevice() {
   device = app = target = null;
-  settingsReady = false;
+  settingsReady = screenReady = false;
   $("deviceInfo").textContent = "";
   $("config").reset();
+  $("screenConfig").reset();
+  showScreenSettings();
   clearMonitor();
   controls();
 }
@@ -110,7 +118,7 @@ async function transact(command, payload = new Uint8Array(), timeoutMs = 5000) {
       if (!reply || reply.command !== command || reply.sequence !== seq) continue;
       if (reply.status) {
         const reasons = { 1: "CRC 错误", 2: "长度错误", 3: "设备未就绪", 4: "参数超出范围",
-          5: "Flash 写入或校验失败", 6: "版本不兼容", 7: "镜像校验失败", 8: "请先关闭加热", 255: "不支持的命令" };
+          5: "Flash 写入或校验失败", 6: "版本不兼容", 7: "镜像校验失败", 8: "请关闭加热并等待按键判定结束", 255: "不支持的命令" };
         const error = new Error(reasons[reply.status] ?? `设备错误 ${reply.status}`);
         error.deviceStatus = reply.status;
         throw error;
@@ -170,6 +178,7 @@ async function attach(usb) {
   if (app) {
     await poll();
     if (app) await readSettings();
+    if (app?.version >= 6) await readScreen();
   }
 }
 
@@ -195,16 +204,48 @@ async function readSettings() {
   return bytes;
 }
 
+function showScreenSettings() {
+  const [seconds, active, idle] = screenFields.map(input => input.valueAsNumber);
+  $("activeValue").textContent = `${active}%`;
+  $("idleValue").textContent = `${idle}%`;
+  const error = idle > active ? "锁屏亮度不能高于正常亮度" : "";
+  $("idlePct").setCustomValidity(error);
+  const invalidTime = !Number.isInteger(seconds) || seconds < 0 || seconds > 3600;
+  $("screenSummary").classList.toggle("error", Boolean(error) || invalidTime);
+  $("screenSummary").textContent = error || (invalidTime ? "请输入 0～3600 秒的整数" :
+    !seconds ? "保持常亮，不自动锁屏" : !idle ? `无操作 ${seconds} 秒后息屏` :
+      `无操作 ${seconds} 秒后亮度降至 ${idle}%`);
+}
+
+async function readScreen() {
+  screenReady = false;
+  const bytes = await transact(Command.getScreen);
+  decodeScreen(bytes).forEach((value, i) => { screenFields[i].value = value; });
+  showScreenSettings();
+  screenReady = true;
+  return bytes;
+}
+
+async function writeAndVerify(command, data, decode, read) {
+  const reply = await transact(command, data);
+  decode(reply);
+  if (data && !data.every((v, i) => v === reply[i])) throw new Error("参数保存应答不匹配");
+  const actual = await read();
+  if (!reply.every((v, i) => v === actual[i])) throw new Error("回读校验失败，请重新读取参数");
+}
+
 async function saveSettings(reset) {
   const [temp, watts, duty, ms] = fields.map(input => input.valueAsNumber);
   const mask = 1 | ($("ntc2").checked ? 2 : 0) | ($("ntc3").checked ? 4 : 0);
   const data = reset ? undefined : encodeSettings([temp, mask, watts, duty, ms]);
-  const reply = await transact(reset ? Command.defaults : Command.setSettings, data);
-  decodeSettings(reply);
-  if (data && !data.every((v, i) => v === reply[i])) throw new Error("参数保存应答不匹配");
-  const actual = await readSettings();
-  if (!reply.every((v, i) => v === actual[i])) throw new Error("回读校验失败，请重新读取参数");
-  message(reset ? "已恢复出厂参数并回读确认" : "已保存并回读确认");
+  await writeAndVerify(reset ? Command.defaults : Command.setSettings, data, decodeSettings, readSettings);
+  message(reset ? "已恢复温控默认值并回读确认" : "已保存并回读确认");
+}
+
+async function saveScreen(reset) {
+  const data = reset ? undefined : encodeScreen(screenFields.map(input => input.valueAsNumber));
+  await writeAndVerify(reset ? Command.screenDefaults : Command.setScreen, data, decodeScreen, readScreen);
+  message(reset ? "已恢复屏幕默认值并回读确认" : "已保存屏幕设置并回读确认");
 }
 
 async function enterBootloader() {
@@ -312,7 +353,20 @@ $("config").onsubmit = event => {
   run(() => saveSettings(false));
 };
 $("defaults").onclick = () => {
-  if (confirm("将覆盖当前温控参数并仅启用 NTC 1，确定恢复出厂参数？")) run(() => saveSettings(true));
+  if (confirm("将覆盖当前温控参数并仅启用 NTC 1，确定恢复温控默认值？")) run(() => saveSettings(true));
+};
+$("screenConfig").oninput = showScreenSettings;
+$("readScreen").onclick = () => run(async () => {
+  await readScreen();
+  message("已读取屏幕设置");
+});
+$("screenConfig").onsubmit = event => {
+  event.preventDefault();
+  run(() => saveScreen(false));
+};
+$("screenDefaults").onclick = () => {
+  if (confirm("仅恢复屏幕设置，不改变温控参数。确定恢复？")) run(() => saveScreen(true));
 };
 $("upgrade").onclick = () => run(upgradeFirmware);
+showScreenSettings();
 controls();

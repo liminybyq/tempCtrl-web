@@ -51,23 +51,47 @@ export const Command = Object.freeze({
   defaults: 0x24,
   fault: 0x25,
   boot: 0x26,
+  getScreen: 0x27,
+  setScreen: 0x28,
+  screenDefaults: 0x29,
 });
+
+function u16Payload(values) {
+  const bytes = [];
+  for (const value of values) writeU16(bytes, value);
+  return new Uint8Array(bytes);
+}
+
+function readU16s(bytes, count) {
+  if (bytes.length !== count * 2) throw new Error("参数长度错误");
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
+  return Array.from({ length: count }, (_, i) => view.getUint16(i * 2, true));
+}
 
 export function encodeSettings(values) {
   const [target, mask, watts, duty, ms] = values;
   if (values.length !== 5 || !values.every(Number.isInteger) || target < 25 || target > 75 ||
       ![1, 3, 5, 7].includes(mask) || watts < 1 || watts > 100 || duty < 1 || duty > 99 ||
       ms < 10 || ms > 2000 || ms % 10) throw new Error("温控参数超出允许范围");
-  const bytes = [];
-  for (const value of values) writeU16(bytes, value);
-  return new Uint8Array(bytes);
+  return u16Payload(values);
 }
 
 export function decodeSettings(bytes) {
-  if (bytes.length !== 10) throw new Error("参数长度错误");
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
-  const values = Array.from({ length: 5 }, (_, i) => view.getUint16(i * 2, true));
+  const values = readU16s(bytes, 5);
   encodeSettings(values);
+  return values;
+}
+
+export function encodeScreen(values) {
+  const [seconds, active, idle] = values;
+  if (values.length !== 3 || !values.every(Number.isInteger) || seconds < 0 || seconds > 3600 ||
+      active < 1 || active > 100 || idle < 0 || idle > active) throw new Error("屏幕参数超出允许范围");
+  return u16Payload(values);
+}
+
+export function decodeScreen(bytes) {
+  const values = readU16s(bytes, 3);
+  encodeScreen(values);
   return values;
 }
 

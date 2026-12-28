@@ -62,7 +62,36 @@
             <label><input id="ntc2" type="checkbox"> NTC 2</label>
             <label><input id="ntc3" type="checkbox"> NTC 3</label>
           </div>
-          <div class="full actions"><button>保存到设备</button><button id="defaults" type="button" class="quiet">恢复出厂参数</button></div>
+          <div class="full actions"><button>保存到设备</button><button id="defaults" type="button" class="quiet">恢复温控默认值</button></div>
+        </fieldset>
+      </form>
+      <form id="screenConfig">
+        <div class="row">
+          <h2>小屏背光</h2>
+          <button id="readScreen" type="button" class="quiet" disabled>读取屏幕设置</button>
+        </div>
+        <p id="screenVersion">需要 APP V6 或更高版本。屏幕设置单独保存，不改变温控参数。</p>
+        <fieldset id="screenFields" disabled>
+          <label>
+            <span class="row">正常亮度 <output id="activeValue" for="activePct">100%</output></span>
+            <input id="activePct" type="range" min="1" max="100" value="100" aria-label="正常亮度">
+          </label>
+          <label>
+            <span class="row">锁屏亮度 <output id="idleValue" for="idlePct">10%</output></span>
+            <input id="idlePct" type="range" min="0" max="100" value="10" aria-label="锁屏亮度">
+          </label>
+          <label>无操作超时 · 秒
+            <input id="idleSeconds" type="number" min="0" max="3600" value="60" required>
+          </label>
+          <div class="screen-preview">
+            <b id="screenSummary" aria-live="polite"></b>
+            <small>超时设为 0 不锁屏，锁屏亮度设为 0% 完全息屏。</small>
+          </div>
+          <small class="full">亮度在 0.5 秒内渐变。锁屏后首次转动或按键只唤醒；加热中单击仍可关闭加热。</small>
+          <div class="full actions">
+            <button>保存屏幕设置</button>
+            <button id="screenDefaults" type="button" class="quiet">恢复屏幕默认值</button>
+          </div>
         </fieldset>
       </form>
     </section>
