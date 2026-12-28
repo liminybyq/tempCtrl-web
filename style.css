@@ -64,6 +64,15 @@ progress { width: 100%; height: 10px; }
 .sensors div:nth-child(2) { --line: #5761d8; }
 .sensors div:nth-child(3) { --line: #d97722; }
 canvas { width: 100%; height: 236px; display: block; }
+#profileFields { display: block; }
+#profileFields[hidden] { display: none; }
+#profileChart { touch-action: none; background: #f4faf8; border-radius: 12px; margin-top: 12px; cursor: grab; }
+#profileChart:active { cursor: grabbing; }
+#profileSummary { color: var(--green); }
+#profileSummary.error { color: #b83d24; }
+.point { display: grid; grid-template-columns: 24px 1fr 1fr 52px; align-items: center; gap: 8px; margin: 6px 0; }
+.point input[type=number] { min-width: 0; margin: 0; }
+.point button { padding: 10px 0; }
 fieldset { padding: 8px 0; border: 0; margin: 0; min-width: 0; }
 input[type=number] { width: 100%; border: 1px solid #c6d8d5; padding: 10px; border-radius: 8px; margin-top: 6px; }
 input[type=file] { width: 100%; }
@@ -77,6 +86,7 @@ input[type=range] { width: 100%; height: 24px; margin: 8px 0 0; }
 pre { white-space: pre-wrap; overflow-wrap: anywhere; overflow-y: auto; max-height: 220px; }
 footer { border-top: 1px solid #d6e2df; padding-top: 16px; font-size: 12px; overflow-wrap: anywhere; }
 @media (max-width: 650px) {
+  nav { justify-content: space-between; gap: 4px; font-size: 14px; }
   .overview, fieldset { display: block; }
   fieldset > label { display: block; margin-bottom: 12px; }
   .screen-preview { margin-bottom: 12px; }

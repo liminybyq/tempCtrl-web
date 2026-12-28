@@ -16,6 +16,7 @@
     </header>
     <nav aria-label="功能">
       <button data-tab="monitor" aria-pressed="true">实时监控</button>
+      <button data-tab="profile" aria-pressed="false">温度曲线</button>
       <button data-tab="settings" aria-pressed="false">参数设置</button>
       <button data-tab="update" aria-pressed="false">固件升级</button>
     </nav>
@@ -25,7 +26,7 @@
         <section class="hero">
           <div class="row">实时最高温度 <span id="state">等待连接</span></div>
           <div class="reading"><strong id="maximum">--</strong> °C</div>
-          <div>设定温度 <b id="setpoint">--</b> °C <span id="dirty"></span></div>
+          <div><span id="mode">设定温度</span> <b id="setpoint">--</b> °C <span id="dirty"></span></div>
         </section>
         <section class="electric">
           <div>供电电压 <small id="source"></small><b id="voltage">-- V</b></div>
@@ -46,14 +47,32 @@
         <canvas id="chart" aria-label="最近一分钟三路温度曲线"></canvas>
         <div class="row"><small id="peak">峰值电流 -- A</small><small id="high">PMOS --</small></div>
       </section>
-      <p class="note">仅监控，不远程启动。请在设备上单击旋钮开关加热，断开网页不会停止温控。</p>
+      <p class="note" id="gesture">仅监控，不远程启动。断开网页不会停止温控。</p>
     </div>
+    <section id="profile" hidden>
+      <div class="row"><h2>温度曲线</h2><button id="readProfile" class="quiet" disabled>读取曲线</button></div>
+      <p id="profileHint">连接 APP V8 或更高版本后即可编辑。</p>
+      <form id="profileConfig">
+        <fieldset id="profileFields" disabled hidden>
+          <div class="row"><strong id="profileSummary"></strong><small>终点持续保温</small></div>
+          <canvas id="profileChart" aria-label="设定温度曲线，可拖动节点或在下方输入时间和温度"></canvas>
+          <p>拖动圆点调整时间和温度，或在下方精确输入。时间从启动时算起，最长 24 小时。相邻点线性过渡，降温依靠自然散热。</p>
+          <div class="point"><small>点</small><small>时间 · 秒</small><small>温度 · °C</small></div>
+          <div id="points"></div>
+          <div class="actions">
+            <button type="button" class="quiet" id="addPoint">＋ 添加点</button>
+            <button id="saveProfile">保存曲线</button>
+          </div>
+          <small>停机后保存到设备，不会自动加热。单击旋钮切换模式，长按 1 秒启动或停止。</small>
+        </fieldset>
+      </form>
+    </section>
     <section id="settings" hidden>
       <div class="row"><h2>温控参数</h2><button id="readConfig" class="quiet" disabled>重新读取</button></div>
       <p>请先关闭加热再保存。所有启用探头中的最高温度用于闭环控制。</p>
       <form id="config">
         <fieldset id="fields" disabled>
-          <label>设定温度 · °C<input id="targetTemp" type="number" min="25" max="75" required></label>
+          <label>恒温设定 · °C<input id="targetTemp" type="number" min="25" max="75" required></label>
           <label>PD 功率须大于 · W<input id="minW" type="number" min="1" max="100" required></label>
           <label>缓起占空比 · %<input id="startPct" type="number" min="1" max="99" required></label>
           <label>缓起时长 · ms<input id="startMs" type="number" min="10" max="2000" step="10" required></label>
@@ -87,7 +106,7 @@
             <b id="screenSummary" aria-live="polite"></b>
             <small>超时设为 0 不锁屏，锁屏亮度设为 0% 完全息屏。</small>
           </div>
-          <small class="full">亮度在 0.5 秒内渐变。锁屏后首次转动或按键只唤醒；加热中单击仍可关闭加热。</small>
+          <small class="full">亮度在 0.5 秒内渐变。锁屏后首次操作只唤醒；加热中仍可关停（V8 起长按 1 秒，旧版单击）。</small>
           <div class="full actions">
             <button>保存屏幕设置</button>
             <button id="screenDefaults" type="button" class="quiet">恢复屏幕默认值</button>

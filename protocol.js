@@ -54,7 +54,37 @@ export const Command = Object.freeze({
   getScreen: 0x27,
   setScreen: 0x28,
   screenDefaults: 0x29,
+  getProfile: 0x2a,
+  setProfile: 0x2b,
 });
+
+export function encodeProfile(points) {
+  if (points.length < 2 || points.length > 16 || points[0].time !== 0)
+    throw new Error("曲线需要 2～16 个点，首点时间为 0");
+  const bytes = [];
+  let last = -1;
+  for (const { time, temp } of points) {
+    if (!Number.isInteger(time) || time <= last || time > 86400)
+      throw new Error("时间必须是递增的整数秒，最长 86400 秒");
+    if (!Number.isInteger(temp) || temp < 25 || temp > 75)
+      throw new Error("温度必须是 25～75 °C 的整数");
+    const value = time * 64 + temp - 25;
+    bytes.push(value & 255, (value >> 8) & 255, value >> 16);
+    last = time;
+  }
+  return new Uint8Array(bytes);
+}
+
+export function decodeProfile(bytes) {
+  if (bytes.length % 3) throw new Error("曲线长度错误");
+  const points = [];
+  for (let i = 0; i < bytes.length; i += 3) {
+    const value = bytes[i] | (bytes[i + 1] << 8) | (bytes[i + 2] << 16);
+    points.push({ time: value >> 6, temp: 25 + (value & 63) });
+  }
+  encodeProfile(points);
+  return points;
+}
 
 function u16Payload(values) {
   const bytes = [];

@@ -1,6 +1,7 @@
 import {
   Command, VERSION, WRITE_DATA_MAX, checkApplication, inspectImage, crc32,
   makeFrame, parseFrame, u32Payload, encodeSettings, decodeSettings, encodeScreen, decodeScreen, decodeStatus,
+  encodeProfile, decodeProfile,
 } from "./protocol.js";
 import { clearMonitor, showStatus } from "./monitor.js";
 
@@ -12,6 +13,8 @@ const fields = ["targetTemp", "minW", "startPct", "startMs"].map($);
 const screenFields = ["idleSeconds", "activePct", "idlePct"].map($);
 let device, app, target, expectedUid, pending;
 let busy = false, polling, settingsReady = false, screenReady = false;
+let points = [], drag, plot;
+const chart = $("profileChart");
 let sequence = crypto.getRandomValues(new Uint16Array(1))[0];
 
 function message(text, error = false) {
@@ -36,6 +39,14 @@ function controls() {
   $("disconnect").disabled = busy;
   $("readConfig").disabled = busy || !app;
   $("fields").disabled = busy || !app || !settingsReady;
+  const hasProfile = app?.version >= 8;
+  $("readProfile").disabled = busy || !hasProfile;
+  $("profileFields").hidden = !hasProfile || !points.length;
+  $("profileFields").disabled = busy || $("profileFields").hidden;
+  $("profileHint").textContent = hasProfile ? "保存前请关闭加热。曲线与恒温设定独立保存，设备断电后默认恒温。" :
+    "连接 APP V8 或更高版本后即可编辑。";
+  $("gesture").textContent = (hasProfile ? "停机时单击切换模式，双击切页，长按 1 秒开关加热。" :
+    app ? "单击旋钮开关加热。" : "") + "仅监控，不远程启动。断开网页不会停止温控。";
   const hasScreen = app?.version >= 6;
   $("readScreen").disabled = busy || !hasScreen;
   $("screenFields").disabled = busy || !hasScreen || !screenReady;
@@ -52,6 +63,10 @@ function controls() {
 function forgetDevice() {
   device = app = target = null;
   settingsReady = screenReady = false;
+  points = [];
+  drag = plot = null;
+  $("points").replaceChildren();
+  $("mode").textContent = "设定温度";
   $("deviceInfo").textContent = "";
   $("config").reset();
   $("screenConfig").reset();
@@ -179,6 +194,7 @@ async function attach(usb) {
     await poll();
     if (app) await readSettings();
     if (app?.version >= 6) await readScreen();
+    if (app?.version >= 8) await readProfile();
   }
 }
 
@@ -229,10 +245,169 @@ async function readScreen() {
 async function writeAndVerify(command, data, decode, read) {
   const reply = await transact(command, data);
   decode(reply);
-  if (data && !data.every((v, i) => v === reply[i])) throw new Error("参数保存应答不匹配");
+  if (data && (data.length !== reply.length || !data.every((v, i) => v === reply[i])))
+    throw new Error("参数保存应答不匹配");
   const actual = await read();
-  if (!reply.every((v, i) => v === actual[i])) throw new Error("回读校验失败，请重新读取参数");
+  if (reply.length !== actual.length || !reply.every((v, i) => v === actual[i]))
+    throw new Error("回读校验失败，请重新读取参数");
 }
+
+async function readProfile() {
+  const bytes = await transact(Command.getProfile);
+  points = decodeProfile(bytes);
+  renderPoints();
+  return bytes;
+}
+
+function renderPoints() {
+  drag = null;
+  $("points").replaceChildren(...points.map((point, i) => {
+    const row = document.createElement("div");
+    row.className = "point";
+    row.append(String(i + 1));
+    for (const key of ["time", "temp"]) {
+      const input = document.createElement("input");
+      const time = key === "time";
+      input.type = "number";
+      input.required = true;
+      input.min = time ? 0 : 25;
+      input.max = time ? 86400 : 75;
+      input.readOnly = time && !i;
+      input.value = point[key];
+      input.setAttribute("aria-label", `点 ${i + 1} ${time ? "时间（秒）" : "温度（°C）"}`);
+      input.oninput = () => {
+        point[key] = input.valueAsNumber;
+        drawProfile();
+      };
+      row.append(input);
+    }
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "quiet";
+    remove.textContent = "删除";
+    remove.disabled = !i || points.length <= 2;
+    remove.onclick = () => {
+      points.splice(i, 1);
+      renderPoints();
+    };
+    row.append(remove);
+    return row;
+  }));
+  drawProfile();
+}
+
+function drawProfile() {
+  if (!points.length) return;
+  const summary = $("profileSummary");
+  const w = chart.clientWidth, h = chart.clientHeight, scale = devicePixelRatio;
+  chart.width = Math.round(w * scale);
+  chart.height = Math.round(h * scale);
+  plot = null;
+  let error = "";
+  try { encodeProfile(points); }
+  catch (e) { error = e.message; }
+  const end = points.at(-1).time;
+  summary.textContent = error || `${points.length}/16 点 · ${end} 秒`;
+  summary.classList.toggle("error", Boolean(error));
+  $("saveProfile").disabled = Boolean(error);
+  $("addPoint").disabled = Boolean(error) || points.length >= 16;
+  if (error || !w || !h) return;
+  const max = drag?.max ?? Math.min(86400, Math.ceil(end * 1.15));
+  const left = 38, top = 18, width = w - left - 24, height = h - top - 34;
+  const x = time => left + time * width / max;
+  const y = temp => top + (75 - temp) * height / 50;
+  plot = { left, top, width, height, max, x, y };
+  const ctx = chart.getContext("2d");
+  ctx.scale(scale, scale);
+  ctx.font = "12px system-ui";
+  ctx.fillStyle = "#576f72";
+  ctx.strokeStyle = "#dce9e5";
+  for (let temp = 25; temp <= 75; temp += 10) {
+    ctx.fillText(`${temp}°`, 8, y(temp) + 4);
+    ctx.beginPath();
+    ctx.moveTo(left, y(temp));
+    ctx.lineTo(x(max), y(temp));
+    ctx.stroke();
+  }
+  ctx.textAlign = "center";
+  const ticks = Math.min(max, w < 400 ? 2 : 4);
+  for (let i = 0; i <= ticks; i++) {
+    const time = Math.round(max * i / ticks);
+    ctx.fillText(`${time}s`, x(time), h - 10);
+  }
+  ctx.strokeStyle = "#087968";
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  for (const p of points) ctx.lineTo(x(p.time), y(p.temp));
+  ctx.stroke();
+  ctx.setLineDash([4, 4]);
+  ctx.beginPath();
+  ctx.moveTo(x(end), y(points.at(-1).temp));
+  ctx.lineTo(x(max), y(points.at(-1).temp));
+  ctx.stroke();
+  ctx.setLineDash([]);
+  points.forEach((p, i) => {
+    ctx.fillStyle = drag?.i === i ? "#f5ac43" : "white";
+    ctx.beginPath();
+    ctx.arc(x(p.time), y(p.temp), 6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  });
+  if (drag) {
+    const p = points[drag.i];
+    summary.textContent = `点 ${drag.i + 1} · ${p.time} 秒 · ${p.temp} °C`;
+  }
+}
+
+new ResizeObserver(drawProfile).observe(chart);
+chart.onpointerdown = e => {
+  if (!plot || drag || $("profileFields").disabled || e.button !== 0) return;
+  const distances = points.map(p => Math.hypot(plot.x(p.time) - e.offsetX, plot.y(p.temp) - e.offsetY));
+  const nearest = Math.min(...distances);
+  if (nearest > 18) return;
+  drag = { i: distances.indexOf(nearest), max: plot.max, id: e.pointerId };
+  chart.setPointerCapture(e.pointerId);
+  drawProfile();
+};
+chart.onpointermove = e => {
+  if (drag?.id !== e.pointerId || !plot || $("profileFields").disabled) return;
+  const { i } = drag;
+  const p = points[i];
+  const time = Math.round((e.offsetX - plot.left) * plot.max / plot.width);
+  const upper = i + 1 < points.length ? points[i + 1].time - 1 : plot.max;
+  if (i) p.time = Math.max(points[i - 1].time + 1, Math.min(time, upper));
+  p.temp = Math.max(25, Math.min(75, Math.round(75 - (e.offsetY - plot.top) * 50 / plot.height)));
+  const row = $("points").children[i];
+  row.children[0].value = p.time;
+  row.children[1].value = p.temp;
+  drawProfile();
+};
+chart.onlostpointercapture = () => {
+  drag = null;
+  drawProfile();
+};
+$("addPoint").onclick = () => {
+  const last = points.at(-1);
+  if (last.time < 86400) points.push({ time: Math.min(86400, last.time + 60), temp: last.temp });
+  else {
+    const gaps = points.map((p, i) => i ? p.time - points[i - 1].time : 0);
+    const i = gaps.indexOf(Math.max(...gaps));
+    const a = points[i - 1], b = points[i];
+    points.splice(i, 0, { time: Math.floor((a.time + b.time) / 2), temp: Math.round((a.temp + b.temp) / 2) });
+  }
+  renderPoints();
+};
+$("readProfile").onclick = () => run(async () => {
+  await readProfile();
+  message("已读取温度曲线");
+});
+$("profileConfig").onsubmit = event => {
+  event.preventDefault();
+  run(async () => {
+    await writeAndVerify(Command.setProfile, encodeProfile(points), decodeProfile, readProfile);
+    message("已保存曲线并回读确认");
+  });
+};
 
 async function saveSettings(reset) {
   const [temp, watts, duty, ms] = fields.map(input => input.valueAsNumber);
@@ -310,7 +485,10 @@ async function upgradeFirmware() {
 async function poll() {
   try {
     const status = decodeStatus(await transact(Command.status, undefined, 1500));
-    if (app) showStatus(status);
+    if (app) {
+      $("mode").textContent = status.flags & 32 ? "曲线 · 末温保持" : status.flags & 16 ? "曲线目标" : "恒温目标";
+      showStatus(status);
+    }
   } catch (error) {
     if (!error.deviceStatus) await closeDevice();
     message(`监控异常：${error.message}`, true);
