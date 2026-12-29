@@ -1,20 +1,24 @@
 import {
   Command, VERSION, WRITE_DATA_MAX, checkApplication, inspectImage, crc32,
   makeFrame, parseFrame, u32Payload, encodeSettings, decodeSettings, encodeScreen, decodeScreen, decodeStatus,
-  encodeProfile, decodeProfile, encodeCycle, decodeCycle,
+  encodeProfile, decodeProfile, encodeCycle, decodeCycle, encodeHeatConfig, decodeHeatConfig,
+  encodeTempLimits, decodeTempLimits,
 } from "./protocol.js";
 import { clearMonitor, showStatus } from "./monitor.js";
 
 const VID = 0x28e9, APP = 0x018c, BOOT = 0x018b;
+const MIN_APP_VERSION = 12;
 const $ = id => document.getElementById(id);
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const uidText = uid => Array.from(uid, b => b.toString(16).padStart(2, "0")).join("").toUpperCase();
 const fields = ["targetTemp", "minW", "startPct", "startMs"].map($);
-const screenFields = ["idleSeconds", "activePct", "idlePct", "language"].map($);
+const screenFields = ["idleSeconds", "activePermille", "idlePermille", "language"].map($);
+const limitFields = ["targetLow", "targetHigh", "overtempLimit"].map($);
+const heatFields = ["heatLag", "heatForecast", "heatMaxDuty"].map($);
 const cycleFields = ["wave", "lowTemp", "highTemp", "period", "cycles", "rise", "hold", "fall", "pulsePct"].map($);
 let savedCycle;
 let device, app, target, expectedUid, pending;
-let busy = false, polling, settingsReady = false, screenReady = false;
+let busy = false, polling, settingsReady = false, screenReady = false, heatReady = false, limitsReady = false;
 let points = [], drag, plot;
 const chart = $("profileChart");
 let sequence = crypto.getRandomValues(new Uint16Array(1))[0];
@@ -40,7 +44,9 @@ function controls() {
   $("disconnect").hidden = !device;
   $("disconnect").disabled = busy;
   $("readConfig").disabled = busy || !app;
-  $("fields").disabled = busy || !app || !settingsReady;
+  $("fields").disabled = busy || !app || !settingsReady || !limitsReady;
+  $("readTempLimits").disabled = busy || !app;
+  $("limitFields").disabled = busy || !app || !limitsReady;
   $("readProfile").disabled = busy || !app;
   $("profileFields").hidden = !app || !points.length;
   $("profileFields").disabled = busy || $("profileFields").hidden;
@@ -48,6 +54,8 @@ function controls() {
   $("cycleFields").disabled = busy || !app || !savedCycle;
   $("readScreen").disabled = busy || !app;
   $("screenFields").disabled = busy || !app || !screenReady;
+  $("readHeatConfig").disabled = busy || !app;
+  $("heatFields").disabled = busy || !app || !heatReady;
   $("enterBoot").disabled = busy || !app;
   $("connectBoot").disabled = busy || Boolean(device) || Boolean(pending);
   $("upgrade").disabled = busy || !target;
@@ -58,14 +66,16 @@ function controls() {
 
 function forgetDevice() {
   device = app = target = null;
-  settingsReady = screenReady = false;
+  settingsReady = screenReady = heatReady = limitsReady = false;
   points = [];
   drag = plot = null;
   $("points").replaceChildren();
   $("mode").textContent = "设定温度";
   $("deviceInfo").textContent = "";
   $("config").reset();
+  $("tempLimits").reset();
   $("screenConfig").reset();
+  $("heatConfig").reset();
   savedCycle = null;
   $("cycleConfig").reset();
   showWave();
@@ -168,7 +178,8 @@ async function attach(usb) {
     const uid = info.slice(-12);
     if (expectedUid && uidText(uid) !== uidText(expectedUid)) throw new Error("设备 UID 不匹配，请选择原设备");
     if (isApp) {
-      if (u32(8) < 9) throw new Error("需要 APP V9 或更新版本，请按住旋钮复位后连接 Bootloader 升级");
+      if (u32(8) < MIN_APP_VERSION)
+        throw new Error(`需要 APP V${MIN_APP_VERSION} 或更新版本，请按住旋钮复位后连接 Bootloader 升级`);
       if (pending) checkApplication(info, pending);
       app = { uid, version: u32(8) };
       expectedUid = null;
@@ -193,6 +204,8 @@ async function attach(usb) {
   if (app) {
     await poll();
     if (app) await readSettings();
+    if (app) await readTempLimits();
+    if (app) await readHeatConfig();
     if (app) await readScreen();
     if (app) await readProfile();
     if (app) await readCycle();
@@ -223,15 +236,15 @@ async function readSettings() {
 
 function showScreenSettings() {
   const [seconds, active, idle] = screenFields.map(input => input.valueAsNumber);
-  $("activeValue").textContent = `${active}%`;
-  $("idleValue").textContent = `${idle}%`;
+  $("activeValue").textContent = `${active}‰`;
+  $("idleValue").textContent = `${idle}‰`;
   const error = idle > active ? "锁屏亮度不能高于正常亮度" : "";
-  $("idlePct").setCustomValidity(error);
+  $("idlePermille").setCustomValidity(error);
   const invalidTime = !Number.isInteger(seconds) || seconds < 0 || seconds > 3600;
   $("screenSummary").classList.toggle("error", Boolean(error) || invalidTime);
   $("screenSummary").textContent = error || (invalidTime ? "请输入 0～3600 秒的整数" :
     !seconds ? "保持常亮，不自动锁屏" : !idle ? `无操作 ${seconds} 秒后息屏` :
-      `无操作 ${seconds} 秒后亮度降至 ${idle}%`);
+      `无操作 ${seconds} 秒后亮度降至 ${idle}‰`);
 }
 
 async function readScreen() {
@@ -240,6 +253,24 @@ async function readScreen() {
   decodeScreen(bytes).forEach((value, i) => { screenFields[i].value = value; });
   showScreenSettings();
   screenReady = true;
+  return bytes;
+}
+
+async function readHeatConfig() {
+  heatReady = false;
+  const bytes = await transact(Command.getHeatConfig);
+  decodeHeatConfig(bytes).forEach((value, i) => { heatFields[i].value = value; });
+  heatReady = true;
+  return bytes;
+}
+
+async function readTempLimits() {
+  limitsReady = false;
+  const bytes = await transact(Command.getTempLimits);
+  const values = decodeTempLimits(bytes);
+  values.forEach((value, i) => { limitFields[i].value = value; });
+  [fields[0].min, fields[0].max] = values;
+  limitsReady = true;
   return bytes;
 }
 
@@ -475,7 +506,7 @@ async function upgradeFirmware() {
   image.fill(0xff);
   image.set(new Uint8Array(await file.arrayBuffer()));
   const identity = inspectImage(image, target);
-  if (identity.version < 9) throw new Error("请选择 APP V9 或更新版本的固件");
+  if (identity.version < MIN_APP_VERSION) throw new Error(`请选择 APP V${MIN_APP_VERSION} 或更新版本的固件`);
   const crc = crc32(image);
   message("正在写入，请勿断电");
   setProgress(0);
@@ -571,6 +602,40 @@ $("config").onsubmit = event => {
 };
 $("defaults").onclick = () => {
   if (confirm("将覆盖当前温控参数并仅启用 NTC 1，确定恢复温控默认值？")) run(() => saveSettings(true));
+};
+async function saveTempLimits(reset) {
+  const data = reset ? undefined : encodeTempLimits(limitFields.map(input => input.valueAsNumber));
+  await writeAndVerify(reset ? Command.tempLimitsDefaults : Command.setTempLimits, data, decodeTempLimits, readTempLimits);
+  await readSettings();
+  message(reset ? "已恢复温度范围默认值并回读确认" : "已保存温度范围和过温阈值并回读确认");
+}
+$("readTempLimits").onclick = () => run(async () => {
+  await readTempLimits();
+  await readSettings();
+  message("已读取温度范围和过温阈值");
+});
+$("tempLimits").onsubmit = event => {
+  event.preventDefault();
+  run(() => saveTempLimits(false));
+};
+$("limitDefaults").onclick = () => {
+  if (confirm("恢复设温范围至 25～75 °C、软件过温阈值至 80 °C？")) run(() => saveTempLimits(true));
+};
+$("readHeatConfig").onclick = () => run(async () => {
+  await readHeatConfig();
+  message("已读取高级温控参数");
+});
+async function saveHeatConfig(reset) {
+  const data = reset ? undefined : encodeHeatConfig(heatFields.map(input => input.valueAsNumber));
+  await writeAndVerify(reset ? Command.heatConfigDefaults : Command.setHeatConfig, data, decodeHeatConfig, readHeatConfig);
+  message(reset ? "已恢复高级温控默认值并回读确认" : "已保存高级温控参数并回读确认");
+}
+$("heatConfig").onsubmit = event => {
+  event.preventDefault();
+  run(() => saveHeatConfig(false));
+};
+$("heatDefaults").onclick = () => {
+  if (confirm("仅恢复高级温控参数，不改变目标温度或屏幕设置。确定恢复？")) run(() => saveHeatConfig(true));
 };
 $("screenConfig").oninput = showScreenSettings;
 $("readScreen").onclick = () => run(async () => {

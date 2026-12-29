@@ -58,6 +58,12 @@ export const Command = Object.freeze({
   setProfile: 0x2b,
   getCycle: 0x2c,
   setCycle: 0x2d,
+  getHeatConfig: 0x2e,
+  setHeatConfig: 0x2f,
+  heatConfigDefaults: 0x30,
+  getTempLimits: 0x31,
+  setTempLimits: 0x32,
+  tempLimitsDefaults: 0x33,
 });
 
 export function encodeProfile(points) {
@@ -114,6 +120,34 @@ export function decodeSettings(bytes) {
   return values;
 }
 
+export function encodeHeatConfig(values) {
+  const [lag, forecast, maxDuty] = values;
+  if (values.length !== 3 || !values.every(Number.isInteger) || lag < 2 || lag > 30 ||
+      forecast < 2 || forecast > 30 || maxDuty < 20 || maxDuty > 100)
+    throw new Error("高级温控参数超出允许范围");
+  return u16Payload(values);
+}
+
+export function decodeHeatConfig(bytes) {
+  const values = readU16s(bytes, 3);
+  encodeHeatConfig(values);
+  return values;
+}
+
+export function encodeTempLimits(values) {
+  const [low, high, cutoff] = values;
+  if (values.length !== 3 || !values.every(Number.isInteger) || low < 25 || high > 75 || low > high ||
+      cutoff > 80 || cutoff < high + 5)
+    throw new Error("设温范围须在 25～75 °C 内；软件过温阈值须比设温上限至少高 5 °C，且不超过 80 °C");
+  return u16Payload(values);
+}
+
+export function decodeTempLimits(bytes) {
+  const values = readU16s(bytes, 3);
+  encodeTempLimits(values);
+  return values;
+}
+
 export function encodeCycle(values) {
   const [wave, low, high, period, , rise, hold, fall, pct] = values;
   if (values.length !== 9 || !values.every(v => Number.isInteger(v) && v >= 0 && v <= 65535) ||
@@ -133,7 +167,7 @@ export function decodeCycle(bytes) {
 export function encodeScreen(values) {
   const [seconds, active, idle, language] = values;
   if (values.length !== 4 || ![0, 1].includes(language) || !values.every(Number.isInteger) || seconds < 0 || seconds > 3600 ||
-      active < 1 || active > 100 || idle < 0 || idle > active) throw new Error("屏幕参数超出允许范围");
+      active < 1 || active > 1000 || idle < 0 || idle > active) throw new Error("屏幕参数超出允许范围");
   return u16Payload(values);
 }
 
@@ -144,7 +178,7 @@ export function decodeScreen(bytes) {
 }
 
 export function decodeStatus(bytes) {
-  if (bytes.length !== 26) throw new Error("状态长度错误");
+  if (bytes.length !== 31) throw new Error("状态长度错误");
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
   const u16 = i => view.getUint16(i, true);
   const temp = i => {
@@ -160,6 +194,10 @@ export function decodeStatus(bytes) {
   const mode = (bytes[3] >> 4) & 3;
   const holding = Boolean(bytes[3] & 64);
   if (mode > 2 || (holding && mode !== 1)) throw new Error("未知温控模式");
+  const heat = ["待机", "学习中", "预测控制", "保守控制"][bytes[28]];
+  const predicted = temp(26);
+  if (!heat || !bytes[29] || (bytes[28] === 2 ? typeof predicted !== "number" : predicted !== null))
+    throw new Error("预测状态无效");
   const adc = Boolean(bytes[3] & 1);
   const voltage = adc ? u16(16) / 1000 : null;
   const current = adc ? u16(20) / 1000 : null;
@@ -171,6 +209,7 @@ export function decodeStatus(bytes) {
     available: (bytes[3] & 7) === 7 && u16(18) ? voltage * u16(18) / 1000 : null,
     output: adc ? voltage * current : null, peak: adc ? u16(22) / 1000 : null,
     pd: Boolean(bytes[24] & 8), dirty: Boolean(bytes[25]),
+    heat, predicted, forecastSeconds: bytes[29], pdDutyLimit: bytes[30],
   };
 }
 

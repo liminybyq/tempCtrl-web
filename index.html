@@ -28,6 +28,7 @@
           <div class="row">实时最高温度 <span id="state">等待连接</span></div>
           <div class="reading"><strong id="maximum">--</strong> °C</div>
           <div><span id="mode">设定温度</span> <b id="setpoint">--</b> °C <span id="dirty"></span></div>
+          <div><span id="heatModel">预测控制</span> · <span id="forecast">-- °C</span></div>
         </section>
         <section class="electric">
           <div>供电电压 <small id="source"></small><b id="voltage">-- V</b></div>
@@ -35,6 +36,7 @@
           <div>输出电流<b id="current">-- A</b></div>
           <div>输出功率<b id="output">-- W</b></div>
           <div class="full"><div class="row">NMOS 占空比 <span id="duty">--</span></div>
+            <small id="pdDutyLimit" hidden></small>
             <progress id="meter" value="0" max="100" aria-label="NMOS 占空比"></progress></div>
         </section>
       </div>
@@ -46,6 +48,10 @@
           <div>NTC 3 <b id="sensor3">--</b></div>
         </div>
         <canvas id="chart" aria-label="最近一分钟三路温度曲线"></canvas>
+        <h2>预测与输出</h2>
+        <p><span class="trace actual">实测最高</span> · <span class="trace target">目标</span> ·
+          <span class="trace predicted">预测</span> · <span class="trace power">输出功率（右轴 W）</span></p>
+        <canvas id="predictionChart" aria-label="最近一分钟实测、目标、预测温度和输出功率"></canvas>
         <div class="row"><small id="peak">峰值电流 -- A</small><small id="high">PMOS --</small></div>
       </section>
       <p class="note">单击开关加热，双击切页，停机长按 1 秒切换恒温 → 曲线 → 循环。上电恢复模式但不加热。网页不能远程启动，断开网页不会停止温控。</p>
@@ -107,6 +113,40 @@
           <div class="full actions"><button>保存到设备</button><button id="defaults" type="button" class="quiet">恢复温控默认值</button></div>
         </fieldset>
       </form>
+      <form id="tempLimits">
+        <div class="row"><h2>温度范围与保护</h2><button id="readTempLimits" type="button" class="quiet" disabled>读取温度范围</button></div>
+        <p>停机后保存。三个模式的运行目标都限制在该范围内，不改写已存的曲线或波形。设备没有主动制冷。</p>
+        <fieldset id="limitFields" disabled>
+          <label>设温下限 · °C<input id="targetLow" type="number" min="25" max="75" required></label>
+          <label>设温上限 · °C<input id="targetHigh" type="number" min="25" max="75" required></label>
+          <label>软件过温阈值 · °C<input id="overtempLimit" type="number" min="30" max="80" required></label>
+          <small>阈值至少比设温上限高 5 °C。任一启用探头达到阈值即停止加热，独立硬件保护不变。</small>
+          <div class="full actions"><button>保存温度范围</button>
+            <button id="limitDefaults" type="button" class="quiet">恢复温度范围默认值</button></div>
+        </fieldset>
+      </form>
+      <form id="heatConfig">
+        <div class="row"><h2>高级温控</h2><button id="readHeatConfig" type="button" class="quiet" disabled>读取高级参数</button></div>
+        <p>适用于所有模式。关闭加热后才能保存，掉电记忆。建议一次只改一项，观察超调和稳定时间。</p>
+        <fieldset id="heatFields" disabled>
+          <label><span id="lagLabel">热滞后时间常数 · 秒</span>
+            <input id="heatLag" type="number" min="2" max="30" aria-labelledby="lagLabel" aria-describedby="lagHelp" required>
+            <small id="lagHelp">默认 8 秒。描述加热功率改变后，物体升温速率响应的快慢；数值越大，模型认为响应越慢。不是传感器的纯延迟，不会自动调整。</small>
+          </label>
+          <label><span id="forecastLabel">预测时长 · 秒</span>
+            <input id="heatForecast" type="number" min="2" max="30" aria-labelledby="forecastLabel" aria-describedby="forecastHelp" required>
+            <small id="forecastHelp">默认 10 秒。决定控制器向前看多久，不是采样周期。增大可更早收功率，但温度可能更慢到达设定值。</small>
+          </label>
+          <label><span id="dutyLabel">加热占空比上限 · %</span>
+            <input id="heatMaxDuty" type="number" min="20" max="100" aria-labelledby="dutyLabel" aria-describedby="dutyHelp" required>
+            <small id="dutyHelp">默认 100%。降低可限制加热阶段的功率，但可能无法达到目标温度。不改变缓起、过温或过流保护。</small>
+          </label>
+          <div class="full actions">
+            <button>保存高级温控参数</button>
+            <button id="heatDefaults" type="button" class="quiet">恢复高级温控默认值</button>
+          </div>
+        </fieldset>
+      </form>
       <form id="screenConfig">
         <div class="row">
           <h2>小屏设置</h2>
@@ -115,12 +155,12 @@
         <p>请关闭加热后单独保存，不改变温控参数。</p>
         <fieldset id="screenFields" disabled>
           <label>
-            <span class="row">正常亮度 <output id="activeValue" for="activePct">100%</output></span>
-            <input id="activePct" type="range" min="1" max="100" value="100" aria-label="正常亮度">
+            <span class="row">正常亮度 <output id="activeValue" for="activePermille">1000‰</output></span>
+            <input id="activePermille" type="range" min="1" max="1000" step="1" value="1000" aria-label="正常亮度（千分比）">
           </label>
           <label>
-            <span class="row">锁屏亮度 <output id="idleValue" for="idlePct">10%</output></span>
-            <input id="idlePct" type="range" min="0" max="100" value="10" aria-label="锁屏亮度">
+            <span class="row">锁屏亮度 <output id="idleValue" for="idlePermille">100‰</output></span>
+            <input id="idlePermille" type="range" min="0" max="1000" step="1" value="100" aria-label="锁屏亮度（千分比）">
           </label>
           <label>无操作超时 · 秒
             <input id="idleSeconds" type="number" min="0" max="3600" value="60" required>
@@ -128,7 +168,7 @@
           <label>小屏语言<select id="language"><option value="0">English</option><option value="1">简体中文</option></select></label>
           <div class="screen-preview full">
             <b id="screenSummary" aria-live="polite"></b>
-            <small>超时设为 0 不锁屏，锁屏亮度设为 0% 完全息屏。</small>
+            <small>超时设为 0 不锁屏，锁屏亮度设为 0‰ 完全息屏。选中滑块后可用方向键逐 1‰ 微调。</small>
           </div>
           <small class="full">亮度在 0.5 秒内渐变。锁屏后首次操作只唤醒，加热中单击仍可关停。</small>
           <div class="full actions">
