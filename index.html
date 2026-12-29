@@ -17,6 +17,7 @@
     <nav aria-label="功能">
       <button data-tab="monitor" aria-pressed="true">实时监控</button>
       <button data-tab="profile" aria-pressed="false">温度曲线</button>
+      <button data-tab="cycle" aria-pressed="false">循环温度</button>
       <button data-tab="settings" aria-pressed="false">参数设置</button>
       <button data-tab="update" aria-pressed="false">固件升级</button>
     </nav>
@@ -47,11 +48,11 @@
         <canvas id="chart" aria-label="最近一分钟三路温度曲线"></canvas>
         <div class="row"><small id="peak">峰值电流 -- A</small><small id="high">PMOS --</small></div>
       </section>
-      <p class="note" id="gesture">仅监控，不远程启动。断开网页不会停止温控。</p>
+      <p class="note">单击开关加热，双击切页，停机长按 1 秒切换恒温 → 曲线 → 循环。上电恢复模式但不加热。网页不能远程启动，断开网页不会停止温控。</p>
     </div>
     <section id="profile" hidden>
       <div class="row"><h2>温度曲线</h2><button id="readProfile" class="quiet" disabled>读取曲线</button></div>
-      <p id="profileHint">连接 APP V8 或更高版本后即可编辑。</p>
+      <p>连接应用后编辑，关闭加热后保存。曲线与恒温、循环参数独立保存。</p>
       <form id="profileConfig">
         <fieldset id="profileFields" disabled hidden>
           <div class="row"><strong id="profileSummary"></strong><small>终点持续保温</small></div>
@@ -63,7 +64,29 @@
             <button type="button" class="quiet" id="addPoint">＋ 添加点</button>
             <button id="saveProfile">保存曲线</button>
           </div>
-          <small>停机后保存到设备，不会自动加热。单击旋钮切换模式，长按 1 秒启动或停止。</small>
+          <small>保存不会自动加热。停机长按 1 秒切换模式，单击启动或停止。</small>
+        </fieldset>
+      </form>
+    </section>
+    <section id="cycle" hidden>
+      <div class="row"><h2>循环温度</h2><button id="readCycle" class="quiet" disabled>读取循环</button></div>
+      <p>连接应用后编辑。波形控制目标温度，实际降温依靠自然散热。每次启动从头计时，达到指定次数后关闭加热。</p>
+      <form id="cycleConfig">
+        <fieldset id="cycleFields" disabled>
+          <label>波形<select id="wave">
+            <option value="0">正弦</option><option value="1">三角</option>
+            <option value="2">梯形</option><option value="3">脉冲</option>
+          </select></label>
+          <label>周期 · 秒<input id="period" type="number" min="1" max="65535" required></label>
+          <label>最低温 · °C<input id="lowTemp" type="number" min="25" max="74" required></label>
+          <label>最高温 · °C<input id="highTemp" type="number" min="26" max="75" required></label>
+          <label>循环次数 · 0 为无限<input id="cycles" type="number" min="0" max="65535" required></label>
+          <label>升温 · 秒<input id="rise" type="number" min="1" max="65535" required></label>
+          <label>保高温 · 秒<input id="hold" type="number" min="1" max="65535" required></label>
+          <label>降温 · 秒<input id="fall" type="number" min="1" max="65535" required></label>
+          <label>高温占比 · %<input id="pulsePct" type="number" min="1" max="99" required></label>
+          <small class="full" id="waveHint"></small>
+          <div class="full actions"><button>保存循环</button><small>请先关闭加热。保存不会切换模式或启动加热。</small></div>
         </fieldset>
       </form>
     </section>
@@ -86,10 +109,10 @@
       </form>
       <form id="screenConfig">
         <div class="row">
-          <h2>小屏背光</h2>
+          <h2>小屏设置</h2>
           <button id="readScreen" type="button" class="quiet" disabled>读取屏幕设置</button>
         </div>
-        <p id="screenVersion">需要 APP V6 或更高版本。屏幕设置单独保存，不改变温控参数。</p>
+        <p>请关闭加热后单独保存，不改变温控参数。</p>
         <fieldset id="screenFields" disabled>
           <label>
             <span class="row">正常亮度 <output id="activeValue" for="activePct">100%</output></span>
@@ -102,11 +125,12 @@
           <label>无操作超时 · 秒
             <input id="idleSeconds" type="number" min="0" max="3600" value="60" required>
           </label>
-          <div class="screen-preview">
+          <label>小屏语言<select id="language"><option value="0">English</option><option value="1">简体中文</option></select></label>
+          <div class="screen-preview full">
             <b id="screenSummary" aria-live="polite"></b>
             <small>超时设为 0 不锁屏，锁屏亮度设为 0% 完全息屏。</small>
           </div>
-          <small class="full">亮度在 0.5 秒内渐变。锁屏后首次操作只唤醒；加热中仍可关停（V8 起长按 1 秒，旧版单击）。</small>
+          <small class="full">亮度在 0.5 秒内渐变。锁屏后首次操作只唤醒，加热中单击仍可关停。</small>
           <div class="full actions">
             <button>保存屏幕设置</button>
             <button id="screenDefaults" type="button" class="quiet">恢复屏幕默认值</button>

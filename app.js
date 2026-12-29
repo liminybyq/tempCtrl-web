@@ -1,7 +1,7 @@
 import {
   Command, VERSION, WRITE_DATA_MAX, checkApplication, inspectImage, crc32,
   makeFrame, parseFrame, u32Payload, encodeSettings, decodeSettings, encodeScreen, decodeScreen, decodeStatus,
-  encodeProfile, decodeProfile,
+  encodeProfile, decodeProfile, encodeCycle, decodeCycle,
 } from "./protocol.js";
 import { clearMonitor, showStatus } from "./monitor.js";
 
@@ -10,7 +10,9 @@ const $ = id => document.getElementById(id);
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const uidText = uid => Array.from(uid, b => b.toString(16).padStart(2, "0")).join("").toUpperCase();
 const fields = ["targetTemp", "minW", "startPct", "startMs"].map($);
-const screenFields = ["idleSeconds", "activePct", "idlePct"].map($);
+const screenFields = ["idleSeconds", "activePct", "idlePct", "language"].map($);
+const cycleFields = ["wave", "lowTemp", "highTemp", "period", "cycles", "rise", "hold", "fall", "pulsePct"].map($);
+let savedCycle;
 let device, app, target, expectedUid, pending;
 let busy = false, polling, settingsReady = false, screenReady = false;
 let points = [], drag, plot;
@@ -39,19 +41,13 @@ function controls() {
   $("disconnect").disabled = busy;
   $("readConfig").disabled = busy || !app;
   $("fields").disabled = busy || !app || !settingsReady;
-  const hasProfile = app?.version >= 8;
-  $("readProfile").disabled = busy || !hasProfile;
-  $("profileFields").hidden = !hasProfile || !points.length;
+  $("readProfile").disabled = busy || !app;
+  $("profileFields").hidden = !app || !points.length;
   $("profileFields").disabled = busy || $("profileFields").hidden;
-  $("profileHint").textContent = hasProfile ? "保存前请关闭加热。曲线与恒温设定独立保存，设备断电后默认恒温。" :
-    "连接 APP V8 或更高版本后即可编辑。";
-  $("gesture").textContent = (hasProfile ? "停机时单击切换模式，双击切页，长按 1 秒开关加热。" :
-    app ? "单击旋钮开关加热。" : "") + "仅监控，不远程启动。断开网页不会停止温控。";
-  const hasScreen = app?.version >= 6;
-  $("readScreen").disabled = busy || !hasScreen;
-  $("screenFields").disabled = busy || !hasScreen || !screenReady;
-  $("screenVersion").textContent = hasScreen ? "请关闭加热后单独保存，不改变温控参数。" :
-    "小屏背光设置需要 APP V6 或更高版本。";
+  $("readCycle").disabled = busy || !app;
+  $("cycleFields").disabled = busy || !app || !savedCycle;
+  $("readScreen").disabled = busy || !app;
+  $("screenFields").disabled = busy || !app || !screenReady;
   $("enterBoot").disabled = busy || !app;
   $("connectBoot").disabled = busy || Boolean(device) || Boolean(pending);
   $("upgrade").disabled = busy || !target;
@@ -70,6 +66,9 @@ function forgetDevice() {
   $("deviceInfo").textContent = "";
   $("config").reset();
   $("screenConfig").reset();
+  savedCycle = null;
+  $("cycleConfig").reset();
+  showWave();
   showScreenSettings();
   clearMonitor();
   controls();
@@ -169,6 +168,7 @@ async function attach(usb) {
     const uid = info.slice(-12);
     if (expectedUid && uidText(uid) !== uidText(expectedUid)) throw new Error("设备 UID 不匹配，请选择原设备");
     if (isApp) {
+      if (u32(8) < 9) throw new Error("需要 APP V9 或更新版本，请按住旋钮复位后连接 Bootloader 升级");
       if (pending) checkApplication(info, pending);
       app = { uid, version: u32(8) };
       expectedUid = null;
@@ -193,8 +193,9 @@ async function attach(usb) {
   if (app) {
     await poll();
     if (app) await readSettings();
-    if (app?.version >= 6) await readScreen();
-    if (app?.version >= 8) await readProfile();
+    if (app) await readScreen();
+    if (app) await readProfile();
+    if (app) await readCycle();
   }
 }
 
@@ -409,6 +410,43 @@ $("profileConfig").onsubmit = event => {
   });
 };
 
+function showWave() {
+  const wave = Number($("wave").value);
+  for (const field of cycleFields.slice(5)) {
+    field.disabled = wave !== (field.id === "pulsePct" ? 3 : 2);
+    field.parentElement.hidden = field.disabled;
+  }
+  $("waveHint").textContent = [
+    "从最低温平滑升至最高温，再平滑回落。",
+    "前半周期匀速升温，后半周期匀速降温。",
+    "升温、保高温、降温时间之和不能超过周期，剩余时间保持低温。",
+    "每周期先保持高温，再切换到低温。占比指高温时间，不是加热功率。",
+  ][wave];
+}
+
+async function readCycle() {
+  savedCycle = null;
+  const bytes = await transact(Command.getCycle);
+  savedCycle = decodeCycle(bytes);
+  savedCycle.forEach((value, i) => { cycleFields[i].value = value; });
+  showWave();
+  return bytes;
+}
+
+$("wave").onchange = showWave;
+$("readCycle").onclick = () => run(async () => {
+  await readCycle();
+  message("已读取循环参数");
+});
+$("cycleConfig").onsubmit = event => {
+  event.preventDefault();
+  run(async () => {
+    const data = encodeCycle(cycleFields.map((field, i) => field.disabled ? savedCycle[i] : Number(field.value)));
+    await writeAndVerify(Command.setCycle, data, decodeCycle, readCycle);
+    message("已保存循环参数并回读确认");
+  });
+};
+
 async function saveSettings(reset) {
   const [temp, watts, duty, ms] = fields.map(input => input.valueAsNumber);
   const mask = 1 | ($("ntc2").checked ? 2 : 0) | ($("ntc3").checked ? 4 : 0);
@@ -418,7 +456,7 @@ async function saveSettings(reset) {
 }
 
 async function saveScreen(reset) {
-  const data = reset ? undefined : encodeScreen(screenFields.map(input => input.valueAsNumber));
+  const data = reset ? undefined : encodeScreen(screenFields.map(input => Number(input.value)));
   await writeAndVerify(reset ? Command.screenDefaults : Command.setScreen, data, decodeScreen, readScreen);
   message(reset ? "已恢复屏幕默认值并回读确认" : "已保存屏幕设置并回读确认");
 }
@@ -437,6 +475,7 @@ async function upgradeFirmware() {
   image.fill(0xff);
   image.set(new Uint8Array(await file.arrayBuffer()));
   const identity = inspectImage(image, target);
+  if (identity.version < 9) throw new Error("请选择 APP V9 或更新版本的固件");
   const crc = crc32(image);
   message("正在写入，请勿断电");
   setProgress(0);
@@ -486,7 +525,7 @@ async function poll() {
   try {
     const status = decodeStatus(await transact(Command.status, undefined, 1500));
     if (app) {
-      $("mode").textContent = status.flags & 32 ? "曲线 · 末温保持" : status.flags & 16 ? "曲线目标" : "恒温目标";
+      $("mode").textContent = status.holding ? "曲线 · 末温保持" : ["恒温目标", "曲线目标", "循环目标"][status.mode];
       showStatus(status);
     }
   } catch (error) {
@@ -546,5 +585,6 @@ $("screenDefaults").onclick = () => {
   if (confirm("仅恢复屏幕设置，不改变温控参数。确定恢复？")) run(() => saveScreen(true));
 };
 $("upgrade").onclick = () => run(upgradeFirmware);
+showWave();
 showScreenSettings();
 controls();

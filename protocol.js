@@ -56,6 +56,8 @@ export const Command = Object.freeze({
   screenDefaults: 0x29,
   getProfile: 0x2a,
   setProfile: 0x2b,
+  getCycle: 0x2c,
+  setCycle: 0x2d,
 });
 
 export function encodeProfile(points) {
@@ -112,15 +114,31 @@ export function decodeSettings(bytes) {
   return values;
 }
 
+export function encodeCycle(values) {
+  const [wave, low, high, period, , rise, hold, fall, pct] = values;
+  if (values.length !== 9 || !values.every(v => Number.isInteger(v) && v >= 0 && v <= 65535) ||
+      wave > 3 || !period || pct < 1 || pct > 99) throw new Error("循环参数超出允许范围");
+  if (low < 25 || low >= high || high > 75) throw new Error("最低温须低于最高温，范围 25～75 °C");
+  if (wave === 2 && (!rise || !hold || !fall || rise + hold + fall > period))
+    throw new Error("升温、保高温、降温均须至少 1 秒，合计不能超过周期");
+  return u16Payload(values);
+}
+
+export function decodeCycle(bytes) {
+  const values = readU16s(bytes, 9);
+  encodeCycle(values);
+  return values;
+}
+
 export function encodeScreen(values) {
-  const [seconds, active, idle] = values;
-  if (values.length !== 3 || !values.every(Number.isInteger) || seconds < 0 || seconds > 3600 ||
+  const [seconds, active, idle, language] = values;
+  if (values.length !== 4 || ![0, 1].includes(language) || !values.every(Number.isInteger) || seconds < 0 || seconds > 3600 ||
       active < 1 || active > 100 || idle < 0 || idle > active) throw new Error("屏幕参数超出允许范围");
   return u16Payload(values);
 }
 
 export function decodeScreen(bytes) {
-  const values = readU16s(bytes, 3);
+  const values = readU16s(bytes, 4);
   encodeScreen(values);
   return values;
 }
@@ -139,12 +157,15 @@ export function decodeStatus(bytes) {
   const states = ["待机", "缓起", "加热", "PD 未就绪", "供电不足", "ADC 异常",
     "探头开路", "探头短路", "过温保护", "过流保护", "存储异常", "屏幕异常"];
   if (!states[bytes[0]]) throw new Error("未知温控状态");
+  const mode = (bytes[3] >> 4) & 3;
+  const holding = Boolean(bytes[3] & 64);
+  if (mode > 2 || (holding && mode !== 1)) throw new Error("未知温控模式");
   const adc = Boolean(bytes[3] & 1);
   const voltage = adc ? u16(16) / 1000 : null;
   const current = adc ? u16(20) / 1000 : null;
   return {
     state: bytes[0] === 2 && !bytes[4] ? "保温" : states[bytes[0]],
-    fault: bytes[0] >= 3, channel: bytes[1], mask: bytes[2], flags: bytes[3],
+    fault: bytes[0] >= 3, channel: bytes[1], mask: bytes[2], flags: bytes[3], mode, holding,
     duty: bytes[4], high: bytes[5], target: u16(6), maximum: temp(8),
     sensors: [temp(10), temp(12), temp(14)], voltage, current,
     available: (bytes[3] & 7) === 7 && u16(18) ? voltage * u16(18) / 1000 : null,
